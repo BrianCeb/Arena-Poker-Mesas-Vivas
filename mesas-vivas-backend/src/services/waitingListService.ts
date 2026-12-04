@@ -1,3 +1,4 @@
+import { WaitingListOrigin } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { AppError } from "../lib/errors";
 import { broadcastTablesChanged } from "../lib/realtime";
@@ -25,9 +26,17 @@ function formatMinutesAgo(date: Date): string {
 // hace menos de 2 horas, en cualquier mesa. No impide sentarla — es una
 // decisión que queda en manos del supervisor.
 async function checkRecentCashOutWarning(
-  documentType: string,
-  documentNumber: string
+  documentType: string | null,
+  documentNumber: string | null
 ): Promise<string | null> {
+  // Sin documento no se puede identificar a la persona, asi que no hay
+  // advertencia posible. La guarda NO es decorativa: Prisma traduce
+  // `documentNumber: null` a `IS NULL`, que matchearia la fila de
+  // CUALQUIER otro invitado sin documento y mostraria el cash-out de
+  // otra persona. Pasa con los anotados por WhatsApp, que se cargan con
+  // solo el nombre.
+  if (!documentType || !documentNumber) return null;
+
   const recent = await prisma.waitingListEntry.findFirst({
     where: {
       documentType: documentType as any,
@@ -190,7 +199,20 @@ export async function markPresent(entryId: string, actorId: string) {
   return { message: "Jugador marcado como presente." };
 }
 
-export async function seatFromWaitingList(entryId: string, actorId: string) {
+// Datos que el personal carga AL SENTAR a alguien que se anotó sin
+// documento (los anotados por WhatsApp). Si la inscripción ya tiene
+// documento, no hace falta mandar nada.
+export type DatosAlSentar = {
+  documentType: string;
+  documentNumber: string;
+  lastName?: string;
+};
+
+export async function seatFromWaitingList(
+  entryId: string,
+  actorId: string,
+  datos?: DatosAlSentar
+) {
   const entry = await prisma.waitingListEntry.findUnique({
     where: { id: entryId },
     include: { table: true },
@@ -199,6 +221,25 @@ export async function seatFromWaitingList(entryId: string, actorId: string) {
   // PRESENTE — PRESENTE es solo informativo, no es un paso obligatorio.
   if (!entry || !isWaitingStatus(entry.status)) {
     throw new AppError(404, "Inscripción no encontrada o ya no está en espera.");
+  }
+
+  // Un anotado por WhatsApp se carga con SOLO EL NOMBRE, sin documento.
+  // Para SENTARLO el documento es obligatorio, y no es un capricho: las
+  // 2 expresiones de unicidad parcial de MariaDB se calculan con
+  // SHA2(CONCAT(document_type, ':', document_number, ...)), y CONCAT con
+  // un NULL devuelve NULL. Sin documento las 2 claves quedan nulas y la
+  // base deja de impedir que la misma persona esté SENTADA en dos mesas
+  // a la vez (comprobado). Además la alerta de cash-out no puede
+  // identificarla. Pidiéndolo acá, las 2 restricciones vuelven a aplicar
+  // justo en el único momento en que hay riesgo real.
+  const faltabaDocumento = !entry.documentType || !entry.documentNumber;
+  const documentType = entry.documentType ?? datos?.documentType ?? null;
+  const documentNumber = entry.documentNumber ?? datos?.documentNumber ?? null;
+  if (!documentType || !documentNumber) {
+    throw new AppError(
+      400,
+      "Para sentar a esta persona hay que cargar su documento."
+    );
   }
 
   const seatedCount = await prisma.waitingListEntry.count({
@@ -212,10 +253,14 @@ export async function seatFromWaitingList(entryId: string, actorId: string) {
   // figura sentada en otra, asumimos que se paró de ahí para venir a
   // esta y la movemos: se retira su entrada vieja y se crea/activa la
   // nueva, todo en la misma transacción.
+  // Se consulta con el documento YA RESUELTO, que el chequeo de arriba
+  // garantiza no nulo. Con `entry.documentType` crudo esto sería un bug:
+  // Prisma traduce null a `IS NULL` y matchearía a CUALQUIER otro
+  // invitado sin documento, retirándolo de su mesa por equivocación.
   const otherSeatedElsewhere = await prisma.waitingListEntry.findFirst({
     where: {
-      documentType: entry.documentType,
-      documentNumber: entry.documentNumber,
+      documentType: documentType as any,
+      documentNumber,
       status: "SENTADO",
       id: { not: entryId },
     },
@@ -246,7 +291,20 @@ export async function seatFromWaitingList(entryId: string, actorId: string) {
   operations.push(
     prisma.waitingListEntry.update({
       where: { id: entryId },
-      data: { status: "SENTADO", seatedAt: new Date() },
+      data: {
+        status: "SENTADO",
+        seatedAt: new Date(),
+        // Si se había anotado por WhatsApp sin documento, queda cargado
+        // ahora. Al escribirse, los triggers y la columna generada
+        // recalculan las 2 claves de unicidad para esta fila.
+        ...(faltabaDocumento
+          ? {
+              documentType: documentType as any,
+              documentNumber,
+              ...(datos?.lastName ? { lastName: datos.lastName } : {}),
+            }
+          : {}),
+      },
     }),
     prisma.auditLog.create({
       data: {
@@ -254,14 +312,20 @@ export async function seatFromWaitingList(entryId: string, actorId: string) {
         action: "PLAYER_SEATED_FROM_WAITING_LIST",
         entityType: "WaitingListEntry",
         entityId: entryId,
-        newState: { tableId: entry.tableId, tableName: entry.table.name },
+        newState: {
+          tableId: entry.tableId,
+          tableName: entry.table.name,
+          // Queda rastro de que el documento se completó al sentarlo, no
+          // al anotarlo: es el caso de los anotados por WhatsApp.
+          ...(faltabaDocumento ? { documentoCargadoAlSentar: true } : {}),
+        },
       },
     })
   );
 
   await prisma.$transaction(operations);
 
-  const warning = await checkRecentCashOutWarning(entry.documentType, entry.documentNumber);
+  const warning = await checkRecentCashOutWarning(documentType, documentNumber);
 
   broadcastTablesChanged();
   return {
@@ -536,7 +600,11 @@ export async function addToWaitingList(
   tableId: string,
   targetUserId: string,
   initialStatus: WaitingEntryStatus,
-  actorId: string
+  actorId: string,
+  // De dónde viene la inscripción. Por defecto MANUAL_STAFF (el staff la
+  // cargó con la persona delante); WHATSAPP cuando avisó por mensaje y
+  // todavía no llegó al casino.
+  origin: WaitingListOrigin = "MANUAL_STAFF"
 ) {
   if (!isWaitingStatus(initialStatus)) {
     throw new AppError(400, "Estado inicial inválido.");
@@ -569,7 +637,7 @@ export async function addToWaitingList(
           userId: targetUserId,
           tableId,
           status: initialStatus,
-          origin: "MANUAL_STAFF",
+          origin,
           documentType: targetUser.documentType,
           documentNumber: targetUser.documentNumber,
           firstName: targetUser.firstName,
@@ -582,7 +650,7 @@ export async function addToWaitingList(
           action: "ENTRY_ADDED_MANUALLY",
           entityType: "WaitingListEntry",
           entityId: created.id,
-          newState: { userId: targetUserId, tableId, tableName: table.name, status: initialStatus },
+          newState: { userId: targetUserId, tableId, tableName: table.name, status: initialStatus, origin },
         },
       });
       return created;
@@ -669,4 +737,86 @@ export async function addWalkinGuestToWaitingList(
     }
     throw err;
   }
+}
+
+// Anotado por WhatsApp SIN cuenta. Es el caso que motivó el punto 2 del
+// plan: gente grande que avisa por mensaje y a la que no se le va a pedir
+// el DNI por chat. Se carga con SOLO EL NOMBRE.
+//
+// Espejo de addWalkinGuestToWaitingList, con tres diferencias que vienen
+// de que la persona TODAVÍA NO ESTÁ en el casino:
+//
+//   1. Entra en ANOTADO, no en PRESENTE. PRESENTE significa "está acá",
+//      y lo marca el personal cuando la ve llegar.
+//   2. No se pide documento. Se pide recién al SENTARLA, en
+//      seatFromWaitingList: ahí es obligatorio, porque sin documento la
+//      base no puede impedir que esté sentada en dos mesas a la vez.
+//   3. No se valida contra cuentas existentes por documento, porque no
+//      hay documento con el que buscar. Si resulta que la persona tenía
+//      cuenta, se va a ver al sentarla.
+//
+// Consecuencia aceptada (decisión del 4/12): mientras esté sin documento,
+// la base NO impide dos inscripciones de la misma persona en la misma
+// mesa, porque las claves de unicidad parcial quedan en NULL. Evitar
+// duplicados queda a criterio del personal, que para eso tiene el nombre
+// a la vista.
+export async function addWhatsappGuestToWaitingList(
+  tableId: string,
+  guest: { firstName: string; lastName?: string },
+  actorId: string
+) {
+  const firstName = (guest.firstName || "").trim();
+  // El apellido es opcional: si lo dijo por mensaje, se guarda; si no,
+  // queda "" y se completa al sentarlo. La columna sigue siendo NOT NULL
+  // para no tener que chequear null en todo el front.
+  const lastName = (guest.lastName || "").trim();
+
+  if (!firstName) {
+    throw new AppError(400, "El nombre es obligatorio.");
+  }
+
+  const table = await prisma.casinoTable.findUnique({ where: { id: tableId } });
+  if (!table || table.deletedAt) {
+    throw new AppError(404, "Mesa no encontrada.");
+  }
+  if (table.status !== "ABIERTA") {
+    throw new AppError(409, "Esta mesa no está abierta en este momento.");
+  }
+
+  const entry = await prisma.$transaction(async (tx) => {
+    const created = await tx.waitingListEntry.create({
+      data: {
+        userId: null,
+        tableId,
+        status: "ANOTADO",
+        origin: "WHATSAPP",
+        // Sin documento a propósito: se carga al sentarlo.
+        documentType: null,
+        documentNumber: null,
+        firstName,
+        lastName,
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        actorId,
+        action: "WHATSAPP_ENTRY_ADDED",
+        entityType: "WaitingListEntry",
+        entityId: created.id,
+        newState: {
+          firstName,
+          lastName,
+          tableId,
+          tableName: table.name,
+          status: "ANOTADO",
+          origin: "WHATSAPP",
+          sinDocumento: true,
+        },
+      },
+    });
+    return created;
+  });
+
+  broadcastTablesChanged();
+  return entry;
 }

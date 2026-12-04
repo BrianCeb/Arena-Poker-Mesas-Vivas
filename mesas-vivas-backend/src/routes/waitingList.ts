@@ -11,6 +11,7 @@ import {
   markPresent,
   addToWaitingList,
   addWalkinGuestToWaitingList,
+  addWhatsappGuestToWaitingList,
 } from "../services/waitingListService";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { AppError } from "../lib/errors";
@@ -74,7 +75,20 @@ router.patch(
   requireRole("ADMIN", "SUPERVISOR", "OPERADOR"),
   async (req, res) => {
     try {
-      const result = await seatFromWaitingList(req.params.entryId, req.user!.userId);
+      // documentType/documentNumber/lastName son OPCIONALES: solo hacen
+      // falta cuando se sienta a alguien anotado por WhatsApp, que se
+      // cargó sin documento. Si la inscripción ya lo tiene, se ignoran
+      // (el service nunca sobreescribe un documento existente).
+      const { documentType, documentNumber, lastName } = req.body ?? {};
+      const datos =
+        documentType && documentNumber
+          ? { documentType, documentNumber, lastName }
+          : undefined;
+      const result = await seatFromWaitingList(
+        req.params.entryId,
+        req.user!.userId,
+        datos
+      );
       res.json(result);
     } catch (err) {
       if (err instanceof AppError) return res.status(err.statusCode).json({ error: err.message });
@@ -173,8 +187,21 @@ router.post(
   requireRole("ADMIN", "SUPERVISOR", "OPERADOR"),
   async (req, res) => {
     try {
-      const { userId, status } = req.body;
-      const entry = await addToWaitingList(req.params.tableId, userId, status, req.user!.userId);
+      const { userId, status, origin } = req.body;
+      // El origen se valida en lugar de confiar en el body: el staff solo
+      // puede cargar MANUAL_STAFF (la persona está acá) o WHATSAPP (avisó
+      // por mensaje). APP queda fuera a propósito — diría que la persona
+      // se anotó sola desde la app, que no es lo que pasó.
+      if (origin !== undefined && origin !== "MANUAL_STAFF" && origin !== "WHATSAPP") {
+        return res.status(400).json({ error: "Origen inválido." });
+      }
+      const entry = await addToWaitingList(
+        req.params.tableId,
+        userId,
+        status,
+        req.user!.userId,
+        origin
+      );
       res.status(201).json(entry);
     } catch (err) {
       if (err instanceof AppError) return res.status(err.statusCode).json({ error: err.message });
@@ -196,6 +223,30 @@ router.post(
       const entry = await addWalkinGuestToWaitingList(
         req.params.tableId,
         { documentType, documentNumber, firstName, lastName },
+        req.user!.userId
+      );
+      res.status(201).json(entry);
+    } catch (err) {
+      if (err instanceof AppError) return res.status(err.statusCode).json({ error: err.message });
+      console.error(err);
+      res.status(500).json({ error: "Error interno del servidor." });
+    }
+  }
+);
+
+// Anota por WhatsApp a alguien SIN cuenta, con solo el nombre. Entra
+// fijo en ANOTADO (todavía no llegó al casino) y sin documento, que se
+// pide recién al sentarlo. Ver el comentario largo en el service.
+router.post(
+  "/tables/:tableId/add-whatsapp",
+  requireAuth,
+  requireRole("ADMIN", "SUPERVISOR", "OPERADOR"),
+  async (req, res) => {
+    try {
+      const { firstName, lastName } = req.body;
+      const entry = await addWhatsappGuestToWaitingList(
+        req.params.tableId,
+        { firstName, lastName },
         req.user!.userId
       );
       res.status(201).json(entry);
