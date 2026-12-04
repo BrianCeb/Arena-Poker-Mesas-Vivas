@@ -160,12 +160,50 @@ enum WaitingListOrigin {
 - Vence a las 06:00 como cualquier otra inscripción.
 - Auditoría: quién lo cargó y `origin = WHATSAPP`.
 
-### Consecuencias de no pedir documento (aceptadas)
-- No aplica el control de duplicados por documento ni la alerta anti-fraude de cash-out para estos
-  invitados. Revisar que el trigger de unicidad y `seatWalkinGuest`/alerta anti-fraude no rompan con
-  documento nulo (hoy el invitado presencial exige documento).
-- Evitar duplicados queda a criterio del staff (mostrar los anotados por WhatsApp de esa mesa al
-  cargar uno nuevo ayuda).
+### ✅ RESUELTO (4/12) — el documento nulo era más grave de lo que decía este plan
+
+El plan pedía "revisar que el trigger de unicidad y la alerta anti-fraude no rompan con documento
+nulo". Al revisarlo contra la base aparecieron **dos cosas peores que "no aplica"**:
+
+**1. La base deja de aplicar DOS restricciones, no una.** Las 2 expresiones de unicidad parcial se
+calculan con `SHA2(CONCAT(document_type, ':', document_number, ...))`, y en MySQL/MariaDB `CONCAT`
+con cualquier `NULL` devuelve `NULL`. Una fila sin documento deja las 2 claves en `NULL`, y como el
+`UNIQUE` trata cada `NULL` como distinto, no se aplica ni la de duplicados por mesa ni
+`waiting_list_entries_seated_unique`, que es la de **"SENTADO en una sola mesa"** — una regla central
+del CLAUDE.md que este plan no había previsto perder. Comprobado insertando 2 filas `SENTADO` sin
+documento en una tabla réplica: entraron las dos.
+
+**2. Prisma confundía personas distintas.** Prisma traduce `where: { documentNumber: null }` a
+`IS NULL`, que matchea **cualquier** fila sin documento. La búsqueda de "ya está sentado en otra
+mesa" usaba el documento crudo de la inscripción: con documentos nullable habría encontrado a **otro**
+anotado por WhatsApp sentado en otra mesa y lo habría **retirado de su mesa por equivocación**,
+dejando una auditoría `PLAYER_AUTO_LEFT_TABLE_ON_RESEAT` sobre la persona equivocada.
+
+**Decisión de Brian (4/12): el documento se pide AL SENTAR, no al anotar.** Se lo anota con solo el
+nombre, como estaba decidido; cuando llega al casino y el staff lo va a sentar, ahí sí se le pide el
+documento (`seatFromWaitingList` lo exige con 400). Los tres controles vuelven a aplicar justo en el
+único momento en que hay riesgo real: sentar es cuando se puede duplicar una sesión o cobrar dos
+veces. Mientras está en la cola, con el nombre le alcanza al staff.
+
+### Consecuencias que quedan (aceptadas)
+- Mientras no tenga documento, la base no impide dos inscripciones de la misma persona en la misma
+  mesa. Evitar duplicados queda a criterio del staff, que ve el nombre en la lista.
+- `checkRecentCashOutWarning` corta temprano con documento nulo (devuelve `null`), así no muestra el
+  cash-out de otra persona.
+
+### ✅ TERMINADO (4/12)
+Rama `feature/anotados-whatsapp`, que sale de `feature/cierre-jornada-06` y **contiene el punto 1**
+(se mergea todo junto, decisión de Brian). 4 commits + la doc en `CLAUDE.md`.
+
+- Migración `optional_document_and_whatsapp_origin`: `WHATSAPP` al final del enum y documento
+  opcional. 13/13 verificaciones OK contra la base local.
+- `last_name` sigue `NOT NULL`: se guarda `""` y se completa al sentar. Nullable obligaría a chequear
+  null en los ~8 lugares del front que muestran "nombre apellido".
+- El documento al sentar se pide con un **select + input en la fila**, no con un `window.prompt`: con
+  un prompt habría que asumir el tipo de documento, y la clave de unicidad es `SHA2(tipo:número)`,
+  así que cargar un pasaporte como DNI generaría una clave que no corresponde a esa persona.
+- 12 tests nuevos (85 → 97), incluido uno que afirma que **nunca** se consulta con documento nulo.
+- ⚠️ **Al desplegar**: esta migración también tiene que correr ANTES del `git pull`.
 
 ---
 
