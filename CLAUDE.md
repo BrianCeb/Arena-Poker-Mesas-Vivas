@@ -109,6 +109,7 @@ Inspirado conceptualmente en otra app del rubro, **sin copiar diseño, código n
   - Con cuenta: búsqueda por documento/nombre.
   - Sin cuenta: invitado con documento + nombre + apellido (`userId = null`). Si ya existe una cuenta
     con ese documento, el backend rechaza (409) para no duplicar identidades.
+- **Anotados por WhatsApp** (`origin = WHATSAPP`): ver la sección propia más abajo.
 - La presencia física tiene prioridad sobre el orden de la app.
 - Todo cambio relevante va a `audit_logs` (quién, qué, cuándo, entidad, antes/después).
 
@@ -142,6 +143,35 @@ Inspirado conceptualmente en otra app del rubro, **sin copiar diseño, código n
 - ⚠️ La transacción va con `timeout: 30_000` a propósito: el default de Prisma (5 s) **no alcanza**
   en un arranque en frío (se midió un primer query de 5,8 s) y fallaba con `P2028`. No bajarlo.
 
+### Anotados por WhatsApp
+- `WaitingListOrigin` = `APP`, `MANUAL_STAFF`, `WHATSAPP`. **`WHATSAPP` va al final** del enum:
+  MySQL/MariaDB guardan los ENUM por posición ordinal, no por texto.
+- Caso de uso: gente que avisa por mensaje y a la que no se le va a pedir el DNI por chat.
+- **Con cuenta**: `addToWaitingList(..., origin: "WHATSAPP")`. Trae el documento del `User`.
+- **Sin cuenta**: `addWhatsappGuestToWaitingList` — **solo el nombre** (apellido opcional, se guarda
+  `""`). Entra en `ANOTADO`, nunca `PRESENTE`: todavía no llegó al casino. `userId = null` y
+  **sin documento**.
+- **El documento se pide al SENTAR**, no al anotar (decisión del 4/12). `seatFromWaitingList` acepta
+  un tercer parámetro opcional con el documento y lo exige (400) si la inscripción no lo tiene.
+  Al escribirlo, los triggers y la columna generada recalculan las claves de unicidad de esa fila.
+- ⚠️ **Por qué se pide al sentar, y no nunca**: las 2 expresiones de unicidad parcial se calculan con
+  `SHA2(CONCAT(document_type, ':', document_number, ...))`, y en MySQL/MariaDB **`CONCAT` con
+  cualquier `NULL` devuelve `NULL`**. Una fila sin documento deja las 2 claves en `NULL`, y como el
+  `UNIQUE` trata cada `NULL` como distinto, la base **deja de aplicarle las dos restricciones** —
+  incluida "SENTADO en una sola mesa". Comprobado contra la base. Pidiendo el documento al sentar,
+  las restricciones vuelven a aplicar en el único momento en que hay riesgo real.
+- ⚠️ **Prisma traduce `where: { documentNumber: null }` a `IS NULL`**, que matchea **cualquier** fila
+  sin documento. Las consultas que buscan "esta persona por documento" tienen que saltearse o usar un
+  documento ya resuelto cuando puede ser nulo; si no, confunden a dos invitados distintos entre sí
+  (el peor caso retiraba de su mesa a la persona equivocada). Guardas en `waitingListService.ts`:
+  `checkRecentCashOutWarning` corta temprano, y `seatFromWaitingList` consulta con el documento
+  resuelto, no con el crudo de la inscripción. Hay tests que afirman las dos cosas.
+- Consecuencia aceptada: mientras no tenga documento, la base no impide dos inscripciones de la misma
+  persona en la misma mesa. Evitar duplicados queda a criterio del personal, que ve el nombre.
+- Vence a las 06:00 como cualquier otra inscripción (no necesitó nada aparte).
+- Auditoría: `WHATSAPP_ENTRY_ADDED` al anotar, y `documentoCargadoAlSentar: true` en el `newState`
+  de `PLAYER_SEATED_FROM_WAITING_LIST` cuando el documento se completó al sentar.
+
 ### Usuarios y roles
 - Roles: `ADMIN`, `SUPERVISOR`, `OPERADOR` (más el jugador común). Se asignan con
   `prisma/assign-role.ts` (ver `ROLES.md`), sin pantalla dedicada.
@@ -169,8 +199,12 @@ ingreso con Google. Orden: 1 → 2 → 3.
   haga `git pull`.** Si el código llega primero, el backend intenta escribir `EXPIRADO` en un enum
   que todavía no lo tiene. No tumba el server (el fallo del cierre se atrapa), pero el cierre no
   funciona hasta que la migración esté aplicada.
-- **2. Anotados por WhatsApp** — pendiente. Extiende el enum `WaitingListOrigin` que ya existe
-  (`APP`, `MANUAL_STAFF`) con `WHATSAPP`, **al final** por el tema de los ordinales del ENUM.
+- **2. Anotados por WhatsApp — TERMINADO** (4/12, rama `feature/anotados-whatsapp`, que sale de
+  `feature/cierre-jornada-06` y por lo tanto **contiene el punto 1**). Documentado arriba, en
+  "Anotados por WhatsApp".
+  ⚠️ **Al desplegar: la migración `optional_document_and_whatsapp_origin` también tiene que correr
+  ANTES del `git pull`**, igual que `add_expirado_status`. El código nuevo escribe
+  `origin = 'WHATSAPP'` y filas sin documento; sin la migración, los inserts fallan.
 - **3. Ingreso con Google** — pendiente.
 
 ## Pendientes conocidos (no urgentes)
