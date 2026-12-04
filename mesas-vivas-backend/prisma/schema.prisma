@@ -33,6 +33,26 @@
 // contra la base real y las borraría pensando que son drift. Usar
 // siempre `prisma migrate dev` / `prisma migrate deploy`.
 //
+// (4/12) DOCUMENTO OPCIONAL en waiting_list_entries, para los anotados
+// por WhatsApp (punto 2 de PLAN-CAMBIOS-DIC-2026.md). Consecuencia que
+// hay que tener presente: las 2 expresiones de unicidad parcial usan
+// SHA2(CONCAT(document_type, ':', document_number, ...)), y en
+// MySQL/MariaDB CONCAT con cualquier NULL devuelve NULL. Entonces una
+// fila SIN documento deja las 2 claves en NULL y la base NO le aplica
+// ninguna de las dos restricciones (ni "una inscripcion activa por
+// mesa" ni "SENTADO en una sola mesa"). Comprobado contra la base.
+//
+// Por eso se decidio (4/12) pedir el documento AL SENTAR: mientras la
+// persona esta en la cola el documento puede faltar, pero para sentarla
+// es obligatorio, y ahi las 2 restricciones vuelven a aplicar.
+//
+// ⚠️ Ademas, Prisma traduce `where: { documentNumber: null }` a
+// `IS NULL`, que matchea CUALQUIER fila sin documento. Las consultas que
+// buscan "esta persona por documento" tienen que saltearse cuando el
+// documento es nulo, o confundirian a dos invitados distintos entre si
+// (y el peor caso retiraria de su mesa a la persona equivocada). Ver las
+// guardas en services/waitingListService.ts.
+//
 // (4/12) Agregado el estado EXPIRADO a WaitingListStatus para el cierre
 // de jornada de las 06:00 — ver la migración `add_expirado_status`. Los
 // triggers de active_per_table_key NO se tocan: su expresión es una
@@ -88,6 +108,10 @@ enum StradleMode {
 enum WaitingListOrigin {
   APP
   MANUAL_STAFF
+  // WHATSAPP va al final, por el mismo motivo de ordinales que EXPIRADO
+  // en WaitingListStatus: MySQL/MariaDB guardan los ENUM por posicion,
+  // no por texto.
+  WHATSAPP
 }
 
 enum WaitingListStatus {
@@ -287,9 +311,16 @@ model WaitingListEntry {
   id             String            @id @default(uuid())
   userId         String?           @map("user_id")
   tableId        String            @map("table_id")
-  documentType   DocumentType      @map("document_type")
-  documentNumber String            @map("document_number")
+  // El documento es OPCIONAL desde el 4/12, para los anotados por
+  // WhatsApp: se los carga con solo el nombre y el documento se pide
+  // recien al SENTARLOS. Ver la nota de "DOCUMENTO OPCIONAL" al
+  // principio de este archivo: hay consecuencias en los indices unicos.
+  documentType   DocumentType?     @map("document_type")
+  documentNumber String?           @map("document_number")
   firstName      String            @map("first_name")
+  // Sigue siendo obligatorio: para un anotado por WhatsApp se guarda ""
+  // y se completa al sentarlo. Dejarlo nullable obligaria a chequear
+  // null en los ~8 lugares del front que muestran "nombre apellido".
   lastName       String            @map("last_name")
   status         WaitingListStatus @default(ANOTADO)
   origin         WaitingListOrigin @default(APP)

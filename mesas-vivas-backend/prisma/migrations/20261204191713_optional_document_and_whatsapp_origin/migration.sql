@@ -1,0 +1,139 @@
+-- Punto 2 de PLAN-CAMBIOS-DIC-2026.md: anotados por WhatsApp.
+--
+-- ============================================================
+-- NOTA PARA HORACIO (sistemas)
+-- ============================================================
+-- Aplicar PRIMERO en `mesas_vivas_test`, verificar con las consultas
+-- del final, y recien despues en produccion:
+--
+--     npx prisma migrate deploy
+--
+-- Esta migracion NO borra ni recrea nada: son 3 ALTER ... MODIFY COLUMN.
+-- No toca los triggers ni las columnas generadas manuales. Se probo en
+-- una tabla replica antes de escribirla (ver "por que es seguro").
+--
+-- IMPORTANTE, igual que con add_expirado_status: esta migracion tiene
+-- que correr ANTES de que produccion haga `git pull`, porque el codigo
+-- nuevo escribe origin = 'WHATSAPP' y filas sin documento.
+-- ============================================================
+--
+-- QUE HACE
+--
+-- 1. Agrega WHATSAPP al enum `origin`, AL FINAL. MySQL/MariaDB guardan
+--    los ENUM por posicion ordinal, no por texto: insertar un valor en
+--    el medio recorreria los valores de todas las filas existentes.
+--    Hoy: APP=1, MANUAL_STAFF=2. Despues: WHATSAPP=3. Las filas que ya
+--    estan no se tocan.
+--
+-- 2. Hace OPCIONALES `document_type` y `document_number`, para poder
+--    anotar por WhatsApp a alguien con solo el nombre. El documento se
+--    pide recien al SENTARLO (decision del 4/12, ver mas abajo).
+--
+-- `last_name` sigue siendo NOT NULL a proposito: para un anotado por
+-- WhatsApp se guarda "" y se completa al sentarlo. Hacerlo nullable
+-- obligaria a chequear null en los ~8 lugares del front que muestran
+-- "nombre apellido", sin ganar nada.
+--
+-- ============================================================
+-- POR QUE ES SEGURO (comprobado contra MariaDB 10.5, no asumido)
+-- ============================================================
+-- `document_number` y `document_type` son la FUENTE de la columna
+-- generada STORED `seated_key` y de los 2 triggers de unicidad parcial.
+-- Antes de escribir esto se replico la estructura en una tabla
+-- descartable y se comprobo que:
+--
+--   - `MODIFY COLUMN ... NULL` NO falla aunque una columna generada
+--     STORED dependa de la columna (no hace falta dropear la generada).
+--   - Las filas que ya tienen documento conservan su clave calculada.
+--
+-- ============================================================
+-- CONSECUENCIA QUE HAY QUE TENER PRESENTE
+-- ============================================================
+-- Las 2 expresiones de unicidad parcial usan
+-- SHA2(CONCAT(document_type, ':', document_number, ...)), y en
+-- MySQL/MariaDB CONCAT con cualquier NULL devuelve NULL. Entonces una
+-- fila SIN documento deja las 2 claves en NULL, y como el UNIQUE de
+-- MariaDB considera cada NULL distinto, la base NO le aplica ninguna de
+-- las dos restricciones:
+--
+--   - waiting_list_entries_active_per_table_unique  (no duplicados por mesa)
+--   - waiting_list_entries_seated_unique            (SENTADO en una sola mesa)
+--
+-- Se verifico insertando 2 filas SENTADO sin documento en la tabla
+-- replica: entraron las dos, con seated_key en NULL.
+--
+-- POR ESO se decidio (4/12) pedir el documento AL SENTAR. Mientras la
+-- persona esta en la cola el documento puede faltar y no hay riesgo
+-- real; para sentarla es obligatorio, y ahi las 2 restricciones vuelven
+-- a aplicar normalmente. Los triggers y la columna generada NO se
+-- modifican: funcionan solos para las filas que tienen documento.
+--
+-- ⚠️ Ademas, del lado de la app: Prisma traduce
+-- `where: { documentNumber: null }` a `IS NULL`, que matchea CUALQUIER
+-- fila sin documento. Las consultas que buscan "esta persona por
+-- documento" se saltean cuando el documento es nulo; si no, confundirian
+-- a dos invitados distintos entre si. Ver las guardas en
+-- src/services/waitingListService.ts.
+
+-- 1. origin: agregar WHATSAPP al FINAL
+ALTER TABLE `waiting_list_entries`
+  MODIFY COLUMN `origin` ENUM('APP', 'MANUAL_STAFF', 'WHATSAPP') NOT NULL DEFAULT 'APP';
+
+-- 2. documento opcional
+ALTER TABLE `waiting_list_entries`
+  MODIFY COLUMN `document_type` ENUM('DNI', 'LC', 'LE', 'PASAPORTE') NULL;
+
+ALTER TABLE `waiting_list_entries`
+  MODIFY COLUMN `document_number` VARCHAR(191) NULL;
+
+-- ============================================================
+-- VERIFICACION DESPUES DE APLICAR (correr a mano, no son parte de la migracion)
+-- ============================================================
+--
+-- 1) El enum quedo con WHATSAPP al final y el documento es nullable:
+--
+--    SELECT COLUMN_NAME, IS_NULLABLE, COLUMN_TYPE
+--      FROM information_schema.COLUMNS
+--     WHERE TABLE_SCHEMA = DATABASE()
+--       AND TABLE_NAME = 'waiting_list_entries'
+--       AND COLUMN_NAME IN ('origin', 'document_type', 'document_number');
+--
+--    Esperado: origin = enum('APP','MANUAL_STAFF','WHATSAPP') NO;
+--              document_type y document_number = YES.
+--
+-- 2) Ninguna fila existente cambio de origin (no se corrieron los ordinales):
+--
+--    SELECT origin, COUNT(*) FROM waiting_list_entries GROUP BY origin;
+--
+--    Esperado: los mismos conteos que antes de migrar, y 0 en WHATSAPP.
+--
+-- 3) La columna generada y los 2 indices unicos siguen en pie:
+--
+--    SELECT COLUMN_NAME, EXTRA
+--      FROM information_schema.COLUMNS
+--     WHERE TABLE_SCHEMA = DATABASE()
+--       AND TABLE_NAME = 'waiting_list_entries'
+--       AND COLUMN_NAME IN ('seated_key', 'active_per_table_key');
+--
+--    Esperado: seated_key con EXTRA = 'STORED GENERATED'.
+--    (active_per_table_key es columna comun: la llenan los triggers.)
+--
+--    SELECT INDEX_NAME FROM information_schema.STATISTICS
+--     WHERE TABLE_SCHEMA = DATABASE()
+--       AND TABLE_NAME = 'waiting_list_entries'
+--       AND INDEX_NAME LIKE '%unique%';
+--
+-- 4) Los 2 triggers siguen existiendo:
+--
+--    SELECT TRIGGER_NAME, EVENT_MANIPULATION FROM information_schema.TRIGGERS
+--     WHERE TRIGGER_SCHEMA = DATABASE()
+--       AND EVENT_OBJECT_TABLE = 'waiting_list_entries';
+--
+--    Esperado: 2 filas (BEFORE INSERT y BEFORE UPDATE).
+--
+-- 5) Las filas CON documento conservan su clave calculada:
+--
+--    SELECT COUNT(*) FROM waiting_list_entries
+--     WHERE status = 'SENTADO' AND seated_key IS NULL AND document_number IS NOT NULL;
+--
+--    Esperado: 0.
