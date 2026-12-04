@@ -94,8 +94,18 @@ export async function runEndOfDayClose(now: Date = new Date()): Promise<EndOfDay
         a.tableName.localeCompare(b.tableName)
       );
 
-      await tx.waitingListEntry.updateMany({
-        where: { id: { in: toExpire.map((e) => e.id) } },
+      const updated = await tx.waitingListEntry.updateMany({
+        where: {
+          id: { in: toExpire.map((e) => e.id) },
+          // El filtro de estado NO es redundante con el findMany de
+          // arriba: es la guarda contra dos corridas concurrentes. Puede
+          // pasar si el server arranca exactamente a las 06:00 (la
+          // corrida de arranque y el cron se solapan) o si pm2 levanta
+          // mas de una instancia. Sin esto, la segunda corrida volveria
+          // a "vencer" filas ya vencidas y escribiria una auditoria
+          // duplicada.
+          status: { in: activeStatusFilter() },
+        },
         data: {
           status: "EXPIRADO",
           // `leftAt` es el CORTE, no el momento en que corrió el job. Si el
@@ -105,6 +115,12 @@ export async function runEndOfDayClose(now: Date = new Date()): Promise<EndOfDay
           leftAt: cutoff,
         },
       });
+
+      // Si otra corrida se adelanto y las vencio todas, no hay nada que
+      // auditar: se corta aca y la corrida queda como no-op.
+      if (updated.count === 0) {
+        return { cutoff, expiredCount: 0, byStatus: {}, byTable: [] } satisfies EndOfDayResult;
+      }
 
       // No se toca cashOutAmount / cashOutAt: al vencer automáticamente no
       // hay a quién preguntarle el cash-out. Los SENTADO que vencen quedan
@@ -123,7 +139,7 @@ export async function runEndOfDayClose(now: Date = new Date()): Promise<EndOfDay
           entityId: cutoff.toISOString(),
           newState: {
             cutoff: cutoff.toISOString(),
-            expiredCount: toExpire.length,
+            expiredCount: updated.count,
             byStatus,
             byTable,
           },
@@ -132,7 +148,13 @@ export async function runEndOfDayClose(now: Date = new Date()): Promise<EndOfDay
 
       return {
         cutoff,
-        expiredCount: toExpire.length,
+        // El count de la base es la verdad. El desglose sale del snapshot
+        // leido antes, asi que en un solapamiento PARCIAL (otra corrida
+        // vencio algunas pero no todas, algo muy improbable) el desglose
+        // podria sobrecontar respecto de expiredCount. Afecta solo el
+        // detalle del registro de auditoria, nunca la integridad de los
+        // datos.
+        expiredCount: updated.count,
         byStatus,
         byTable,
       } satisfies EndOfDayResult;

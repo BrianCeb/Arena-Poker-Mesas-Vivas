@@ -110,7 +110,12 @@ describe("runEndOfDayClose — cuando hay inscripciones que vencer", () => {
     await runEndOfDayClose(NOW);
 
     expect(prismaMock.waitingListEntry.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ["e1", "e2", "e3", "e4", "e5"] } },
+      where: {
+        id: { in: ["e1", "e2", "e3", "e4", "e5"] },
+        // El filtro de estado es la guarda contra dos corridas
+        // concurrentes: si otra ya las venció, esta no matchea nada.
+        status: { in: ["ANOTADO", "PRESENTE", "SENTADO"] },
+      },
       data: { status: "EXPIRADO", leftAt: CUTOFF },
     });
   });
@@ -198,6 +203,37 @@ describe("runEndOfDayClose — cuando hay inscripciones que vencer", () => {
     expect(opciones).toBeDefined();
     expect(opciones.timeout).toBeGreaterThan(5000);
     expect(opciones.maxWait).toBeGreaterThan(0);
+  });
+});
+
+describe("runEndOfDayClose — carrera entre dos corridas concurrentes", () => {
+  it("si otra corrida ya las venció (updateMany no matchea nada), no audita ni emite", async () => {
+    // Pasa si el server arranca exactamente a las 06:00 y la corrida de
+    // arranque se solapa con la del cron, o si pm2 levanta dos
+    // instancias. El findMany trae las filas, pero para cuando llega el
+    // updateMany ya están en EXPIRADO y el filtro de estado no matchea.
+    prismaMock.waitingListEntry.findMany.mockResolvedValueOnce([
+      entrada("e1", "ANOTADO", MESA_1),
+    ] as any);
+    prismaMock.waitingListEntry.updateMany.mockResolvedValueOnce({ count: 0 } as any);
+
+    const r = await runEndOfDayClose(NOW);
+
+    expect(r.expiredCount).toBe(0);
+    expect(prismaMock.auditLog.create).not.toHaveBeenCalled();
+    expect(broadcastTablesChanged).not.toHaveBeenCalled();
+  });
+
+  it("el expiredCount que reporta es el count de la base, no el del snapshot leído", async () => {
+    prismaMock.waitingListEntry.findMany.mockResolvedValueOnce([
+      entrada("e1", "ANOTADO", MESA_1),
+      entrada("e2", "SENTADO", MESA_1),
+    ] as any);
+    // La base dice que actualizó 1 sola: otra corrida se llevó la otra.
+    prismaMock.waitingListEntry.updateMany.mockResolvedValueOnce({ count: 1 } as any);
+
+    const r = await runEndOfDayClose(NOW);
+    expect(r.expiredCount).toBe(1);
   });
 });
 

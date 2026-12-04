@@ -14,6 +14,7 @@ import usersRouter from "./routes/users";
 import tournamentsRouter from "./routes/tournaments";
 import auditLogsRouter from "./routes/auditLogs";
 import { setIO } from "./lib/realtime";
+import { startEndOfDayScheduler } from "./lib/endOfDayScheduler";
 
 dotenv.config();
 const app = express();
@@ -62,4 +63,10 @@ setIO(io);
 
 httpServer.listen(port, () => {
   console.log(`Mesas Vivas backend escuchando en http://localhost:${port}`);
+
+  // Cierre de jornada de las 06:00. Se arranca DESPUES del listen a
+  // proposito: la corrida de recuperacion no se espera (ver
+  // startEndOfDayScheduler), asi el server queda atendiendo pedidos de
+  // inmediato aunque la primera consulta a la base tarde unos segundos.
+  startEndOfDayScheduler();
 });
