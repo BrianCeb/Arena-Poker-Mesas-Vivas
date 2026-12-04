@@ -783,39 +783,50 @@ export async function addWhatsappGuestToWaitingList(
     throw new AppError(409, "Esta mesa no está abierta en este momento.");
   }
 
-  const entry = await prisma.$transaction(async (tx) => {
-    const created = await tx.waitingListEntry.create({
-      data: {
-        userId: null,
-        tableId,
-        status: "ANOTADO",
-        origin: "WHATSAPP",
-        // Sin documento a propósito: se carga al sentarlo.
-        documentType: null,
-        documentNumber: null,
-        firstName,
-        lastName,
-      },
-    });
-    await tx.auditLog.create({
-      data: {
-        actorId,
-        action: "WHATSAPP_ENTRY_ADDED",
-        entityType: "WaitingListEntry",
-        entityId: created.id,
-        newState: {
-          firstName,
-          lastName,
+  const entry = await prisma.$transaction(
+    async (tx) => {
+      const created = await tx.waitingListEntry.create({
+        data: {
+          userId: null,
           tableId,
-          tableName: table.name,
           status: "ANOTADO",
           origin: "WHATSAPP",
-          sinDocumento: true,
+          // Sin documento a propósito: se carga al sentarlo.
+          documentType: null,
+          documentNumber: null,
+          firstName,
+          lastName,
         },
-      },
-    });
-    return created;
-  });
+      });
+      await tx.auditLog.create({
+        data: {
+          actorId,
+          action: "WHATSAPP_ENTRY_ADDED",
+          entityType: "WaitingListEntry",
+          entityId: created.id,
+          newState: {
+            firstName,
+            lastName,
+            tableId,
+            tableName: table.name,
+            status: "ANOTADO",
+            origin: "WHATSAPP",
+            sinDocumento: true,
+          },
+        },
+      });
+      return created;
+    },
+    {
+      // El default de Prisma (5 s) NO alcanza en un arranque en frío: se
+      // midió un primer query de 8,7 s y la transacción moría con
+      // "Transaction already closed" (P2028). Lo encontró el test e2e
+      // contra la base real; los tests mockeados no pueden verlo. Mismo
+      // motivo y mismos valores que endOfDayService.
+      maxWait: 10_000,
+      timeout: 30_000,
+    }
+  );
 
   broadcastTablesChanged();
   return entry;
