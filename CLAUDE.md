@@ -89,8 +89,15 @@ Inspirado conceptualmente en otra app del rubro, **sin copiar diseño, código n
 ### Lista de espera
 - **No hay posición numérica**: se muestra cuántos esperan y cuántos cupos hay. El orden para sentarse
   lo define la **llegada física** al casino, a criterio del personal.
-- Estados (`WaitingListStatus`): `ANOTADO` → `PRESENTE` → `SENTADO`, más `RETIRADO` y `CANCELADO_ADMIN`.
+- Estados (`WaitingListStatus`): `ANOTADO` → `PRESENTE` → `SENTADO`, más `RETIRADO`,
+  `CANCELADO_ADMIN` y `EXPIRADO`.
   - `PRESENTE` lo marca **solo el personal**, nunca el jugador. Es informativo: no cambia la prioridad.
+  - `EXPIRADO` lo pone **solo el cierre de jornada** (ver abajo), nunca una persona.
+- La definición de qué estados cuentan como **activos** vive en `src/lib/waitingListStatus.ts`
+  (`ACTIVE_ENTRY_STATUSES` = `ANOTADO`, `PRESENTE`, `SENTADO`; y `WAITING_ENTRY_STATUSES` = las dos
+  primeras, para "en espera, todavía no sentado"). **No duplicar esas listas a mano**: tienen que
+  coincidir con las expresiones de unicidad parcial de MariaDB. Hay un test que falla si se agrega
+  un estado al enum y no se lo clasifica.
 - **Multi-mesa**: un jugador puede estar anotado en varias mesas a la vez, pero **SENTADO en una sola**.
   Si el personal lo sienta en otra, se lo mueve automáticamente en una transacción
   (`PLAYER_AUTO_LEFT_TABLE_ON_RESEAT`).
@@ -104,6 +111,36 @@ Inspirado conceptualmente en otra app del rubro, **sin copiar diseño, código n
     con ese documento, el backend rechaza (409) para no duplicar identidades.
 - La presencia física tiene prioridad sobre el orden de la app.
 - Todo cambio relevante va a `audit_logs` (quién, qué, cuándo, entidad, antes/después).
+
+### Cierre de jornada a las 06:00
+- A las 06:00 el casino cierra y **no queda nadie en las mesas**: toda inscripción activa
+  (`ANOTADO`, `PRESENTE`, `SENTADO`) creada antes del corte pasa a `EXPIRADO`. No se borra nada:
+  queda el historial.
+- **Las mesas NO se cierran.** Quedan `ABIERTA` y vacías, para que se anote la gente del día
+  siguiente. No se toca `casino_tables.status` ni `TableStatusHistory`. Funciona sin cambios porque
+  "Armando mesa" / "En juego" / "completa" **no son estados persistidos**: se derivan en vivo de los
+  contadores (`tableService.listTables`).
+- **La apertura oficial de las mesas es a las 14:00**, pero **anotarse está habilitado a cualquier
+  hora**. Es informativo (hay un aviso en la vista pública), no una restricción técnica: el backend
+  no bloquea nada por horario.
+- Corre en dos momentos: por `node-cron` a las `0 6 * * *`
+  (`timezone: "America/Argentina/Buenos_Aires"`) y **al arrancar el backend**, para recuperar la
+  corrida si el server estaba caído a esa hora. Es idempotente (filtra por `createdAt < corte`), y
+  si no hay nada que vencer no escribe auditoría ni emite eventos.
+- Un fallo del cierre **no tumba el backend**: se atrapa y se loguea.
+- Auditoría: una acción `END_OF_DAY_CLOSE` por corrida, con `actorId: null` (el front lo muestra
+  como "Sistema") y `entityType: "EndOfDayRun"`. El `entityId` es el instante del corte.
+- **Los `SENTADO` que vencen quedan sin cash-out** (`cashOutAmount`/`cashOutAt` en `null`): al vencer
+  automáticamente no hay a quién preguntárselo. El job es la red de seguridad para lo que el staff
+  se olvidó de cerrar a mano; lo correcto sigue siendo retirarlos con su cash-out antes de las 06:00.
+  La auditoría guarda el desglose por estado previo, así queda rastro de cuántos quedaron así.
+- Archivos: `src/lib/endOfDay.ts` (cálculo del horario, función pura), `src/lib/endOfDayScheduler.ts`
+  (cron + corrida de arranque), `src/services/endOfDayService.ts` (la transacción).
+- ⚠️ `getLastCutoff` usa un **offset fijo de UTC-3**, mientras el cron usa la zona **por nombre**.
+  Hoy coinciden porque Argentina no aplica horario de verano desde 2009. Si volviera a aplicarlo,
+  habría que pasar el cálculo a algo consciente de la zona horaria.
+- ⚠️ La transacción va con `timeout: 30_000` a propósito: el default de Prisma (5 s) **no alcanza**
+  en un arranque en frío (se midió un primer query de 5,8 s) y fallaba con `P2028`. No bajarlo.
 
 ### Usuarios y roles
 - Roles: `ADMIN`, `SUPERVISOR`, `OPERADOR` (más el jugador común). Se asignan con
@@ -125,6 +162,16 @@ Inspirado conceptualmente en otra app del rubro, **sin copiar diseño, código n
 
 Ver **`PLAN-CAMBIOS-DIC-2026.md`**: cierre de jornada a las 06:00, anotados por WhatsApp e
 ingreso con Google. Orden: 1 → 2 → 3.
+
+- **1. Cierre de jornada a las 06:00 — TERMINADO** (4/12, rama `feature/cierre-jornada-06`).
+  Documentado arriba, en "Cierre de jornada a las 06:00".
+  ⚠️ **Al desplegar: la migración `add_expirado_status` tiene que correr ANTES de que producción
+  haga `git pull`.** Si el código llega primero, el backend intenta escribir `EXPIRADO` en un enum
+  que todavía no lo tiene. No tumba el server (el fallo del cierre se atrapa), pero el cierre no
+  funciona hasta que la migración esté aplicada.
+- **2. Anotados por WhatsApp** — pendiente. Extiende el enum `WaitingListOrigin` que ya existe
+  (`APP`, `MANUAL_STAFF`) con `WHATSAPP`, **al final** por el tema de los ordinales del ENUM.
+- **3. Ingreso con Google** — pendiente.
 
 ## Pendientes conocidos (no urgentes)
 
