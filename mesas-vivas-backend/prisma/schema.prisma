@@ -33,6 +33,14 @@
 // contra la base real y las borraría pensando que son drift. Usar
 // siempre `prisma migrate dev` / `prisma migrate deploy`.
 //
+// (4/12) Agregado el estado EXPIRADO a WaitingListStatus para el cierre
+// de jornada de las 06:00 — ver la migración `add_expirado_status`. Los
+// triggers de active_per_table_key NO se tocan: su expresión es una
+// lista explícita de estados activos (IN ('ANOTADO','PRESENTE',
+// 'SENTADO')), así que EXPIRADO queda del lado inactivo solo y la clave
+// única pasa a NULL — una inscripción vencida no bloquea anotarse al día
+// siguiente. Lo mismo vale para seated_key (status = 'SENTADO').
+//
 // (28/9) Agregado el estado PRESENTE a WaitingListStatus — ver la
 // migración `add_marketing_consent_and_presente_status`. IMPORTANTE: esa
 // migración también actualiza a mano los triggers de
@@ -88,6 +96,10 @@ enum WaitingListStatus {
   SENTADO
   RETIRADO
   CANCELADO_ADMIN
+  // EXPIRADO va SIEMPRE al final de esta lista. MySQL/MariaDB guardan
+  // los ENUM por posicion ordinal, no por texto: insertar un valor en
+  // el medio remapea en silencio las filas existentes a otro estado.
+  EXPIRADO
 }
 
 enum TournamentStatus {
