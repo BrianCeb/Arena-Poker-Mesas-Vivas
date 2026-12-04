@@ -25,6 +25,21 @@ const ACTION_LABELS: Record<string, string> = {
   // Lo corre el sistema solo, a las 06:00 — no tiene actor, así que la
   // columna de quién lo hizo muestra "Sistema".
   END_OF_DAY_CLOSE: "Cierre de jornada (06:00)",
+  // Anotado por WhatsApp: entra sin documento, que se pide al sentarlo.
+  WHATSAPP_ENTRY_ADDED: "Anotó por WhatsApp",
+  // Estas faltaban desde antes del punto 2: el backend ya las emitía y
+  // en pantalla se veían crudas (ej. "ENTRY_MARKED_PRESENT").
+  ENTRY_ADDED_MANUALLY: "Agregó jugador a la lista de espera",
+  ENTRY_MARKED_PRESENT: "Marcó jugador como presente",
+  GUEST_ADDED_TO_WAITING_LIST: "Agregó invitado a la lista de espera",
+  GUEST_SEATED_WALKIN: "Sentó invitado presente (sin cuenta)",
+  TABLE_CREATED: "Creó una mesa",
+  TABLE_UPDATED: "Modificó una mesa",
+  TABLE_DELETED: "Eliminó una mesa",
+  TOURNAMENT_CREATED: "Creó un torneo",
+  TOURNAMENT_UPDATED: "Modificó un torneo",
+  TOURNAMENT_DUPLICATED: "Duplicó un torneo",
+  TOURNAMENT_DELETED: "Eliminó un torneo",
 };
 
 export function actionLabel(action: string) {
@@ -68,6 +83,10 @@ const STATUS_VALUE_LABELS: Record<string, string> = {
   RETIRADO: "Retirado",
   CANCELADO_ADMIN: "Cancelado por el casino",
   EXPIRADO: "Vencido por cierre de jornada",
+  // Origen de la inscripción
+  APP: "Se anotó desde la app",
+  MANUAL_STAFF: "Cargado por el personal",
+  WHATSAPP: "Anotado por WhatsApp",
   // Torneo
   PROGRAMADO: "Programado",
   EN_CURSO: "En curso",
@@ -93,6 +112,13 @@ const FIELD_LABELS: Record<string, string> = {
   expiredCount: "Inscripciones vencidas",
   byStatus: "Por estado",
   byTable: "Por mesa",
+  // Campos de los anotados por WhatsApp.
+  origin: "Origen",
+  sinDocumento: "Sin documento",
+  documentoCargadoAlSentar: "Documento cargado al sentar",
+  firstName: "Nombre",
+  lastName: "Apellido",
+  tableName: "Mesa",
 };
 
 function fieldLabel(key: string) {

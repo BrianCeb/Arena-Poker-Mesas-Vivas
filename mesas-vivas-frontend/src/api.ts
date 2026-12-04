@@ -169,6 +169,16 @@ export interface GuestInput {
   lastName: string;
 }
 
+// Datos que el personal carga AL SENTAR a alguien anotado por WhatsApp,
+// que se cargó con solo el nombre. Sin documento la base no puede
+// impedir que la misma persona quede sentada en dos mesas a la vez, así
+// que al sentarla es obligatorio.
+export interface DatosAlSentar {
+  documentType: string;
+  documentNumber: string;
+  lastName?: string;
+}
+
 export interface AuditLogFilters {
   entityType?: string;
   action?: string;
@@ -274,8 +284,14 @@ export const api = {
   deleteTable: (tableId: string) =>
     request(`/tables/${tableId}`, { method: "DELETE" }),
   getTableEntries: (tableId: string) => request(`/waiting-list/tables/${tableId}/entries`),
-  seatFromWaiting: (entryId: string) =>
-    request(`/waiting-list/${entryId}/seat`, { method: "PATCH" }),
+  // `datos` solo hace falta para sentar a un anotado por WhatsApp (que
+  // no tiene documento cargado). Si la inscripción ya lo tiene, el
+  // backend ignora lo que se mande y no lo sobreescribe.
+  seatFromWaiting: (entryId: string, datos?: DatosAlSentar) =>
+    request(`/waiting-list/${entryId}/seat`, {
+      method: "PATCH",
+      body: JSON.stringify(datos ?? {}),
+    }),
   // Marca una entrada ANOTADO como PRESENTE (jugador ya está en el
   // casino). Solo staff; es informativo, no cambia el orden de la cola.
   markPresent: (entryId: string) =>
@@ -299,15 +315,32 @@ export const api = {
   // Agrega a la lista de espera (sin sentar) a un usuario ya registrado
   // que nunca se anotó desde la app. `status` es "ANOTADO" o "PRESENTE",
   // a elección del staff.
-  addToWaitingList: (tableId: string, userId: string, status: "ANOTADO" | "PRESENTE") =>
+  addToWaitingList: (
+    tableId: string,
+    userId: string,
+    status: "ANOTADO" | "PRESENTE",
+    // WHATSAPP cuando la persona avisó por mensaje y todavía no llegó.
+    origin?: "MANUAL_STAFF" | "WHATSAPP"
+  ) =>
     request(`/waiting-list/tables/${tableId}/add`, {
       method: "POST",
-      body: JSON.stringify({ userId, status }),
+      body: JSON.stringify({ userId, status, origin }),
     }),
   // Igual que seatWalkinGuest pero agrega a la lista de espera (no
   // sienta). Siempre queda en PRESENTE, fijo — no se elige estado.
   addWalkinGuestToWaitingList: (tableId: string, guest: GuestInput) =>
     request(`/waiting-list/tables/${tableId}/add-guest`, {
+      method: "POST",
+      body: JSON.stringify(guest),
+    }),
+  // Anota por WhatsApp a alguien SIN cuenta: solo el nombre, el apellido
+  // es opcional. Queda en ANOTADO (todavía no llegó) y sin documento,
+  // que se pide recién al sentarlo.
+  addWhatsappGuestToWaitingList: (
+    tableId: string,
+    guest: { firstName: string; lastName?: string }
+  ) =>
+    request(`/waiting-list/tables/${tableId}/add-whatsapp`, {
       method: "POST",
       body: JSON.stringify(guest),
     }),
