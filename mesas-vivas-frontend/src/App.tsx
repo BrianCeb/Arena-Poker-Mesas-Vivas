@@ -402,6 +402,19 @@ export default function App() {
           )}
 
           <div className="section-title">Mesas</div>
+
+          {/* Las mesas abren a las 14, pero anotarse esta habilitado a
+              cualquier hora: no hay ninguna restriccion por horario, el
+              aviso es informativo. La segunda linea explica por que las
+              inscripciones desaparecen de "Tus inscripciones" sin que
+              nadie las haya tocado (el cierre de jornada de las 06:00). */}
+          <div className="horario-aviso">
+            Las mesas abren a las <strong>14 hs</strong>. Podés anotarte a cualquier hora.
+            <span className="horario-aviso-detalle">
+              La lista se vacía todos los días a las 06:00, cuando cierra el casino.
+            </span>
+          </div>
+
           {tables.map((t) => {
             const status = tableStatusInfo(t);
             const pct = Math.round((t.seated / t.capacity) * 100);

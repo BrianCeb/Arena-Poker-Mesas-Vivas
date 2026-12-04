@@ -121,6 +121,16 @@ main { padding: 16px; max-width: 480px; margin: 0 auto; }
 .btn-leave-card { margin-top: 12px; padding: 12px; font-size: 15px; }
 .empty-state { font-size: 14px; color: var(--text-dim); padding: 14px 4px; }
 
+/* Aviso de horario de apertura, arriba de la lista de mesas. Usa las
+   variables del tema, asi que se adapta solo a claro y oscuro. */
+.horario-aviso {
+  font-size: 14px; color: var(--text); margin-bottom: 12px; padding: 12px 14px;
+  background: var(--warn-dim); border: 1px solid var(--warn); border-radius: var(--radius-sm);
+  line-height: 1.45;
+}
+.horario-aviso strong { color: var(--warn); }
+.horario-aviso-detalle { display: block; font-size: 13px; color: var(--text-dim); margin-top: 4px; }
+
 .table-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 12px; box-shadow: var(--shadow); }
 .table-card-top { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px; }
 .table-name { font-size: 17px; font-weight: 700; }

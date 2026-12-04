@@ -22,6 +22,9 @@ const ACTION_LABELS: Record<string, string> = {
   ENTRY_REMOVED_FROM_WAITING_LIST: "Quitó jugador de la lista de espera",
   PLAYER_AUTO_LEFT_TABLE_ON_RESEAT: "Movimiento automático entre mesas",
   USER_STATUS_CHANGED: "Cambió el estado de una cuenta",
+  // Lo corre el sistema solo, a las 06:00 — no tiene actor, así que la
+  // columna de quién lo hizo muestra "Sistema".
+  END_OF_DAY_CLOSE: "Cierre de jornada (06:00)",
 };
 
 export function actionLabel(action: string) {
@@ -36,6 +39,9 @@ const ENTITY_TYPE_LABELS: Record<string, string> = {
   CasinoTable: "Mesa",
   Tournament: "Torneo",
   User: "Usuario",
+  // No es una entidad de la base: es una corrida del cierre de jornada.
+  // Su entityId es el instante del corte.
+  EndOfDayRun: "Cierre de jornada",
 };
 
 function entityTypeLabel(entityType: string) {
@@ -57,9 +63,11 @@ const STATUS_VALUE_LABELS: Record<string, string> = {
   SUSPENDIDA: "Suspendida",
   // Lista de espera
   ANOTADO: "Anotado",
+  PRESENTE: "Presente",
   SENTADO: "Sentado",
   RETIRADO: "Retirado",
   CANCELADO_ADMIN: "Cancelado por el casino",
+  EXPIRADO: "Vencido por cierre de jornada",
   // Torneo
   PROGRAMADO: "Programado",
   EN_CURSO: "En curso",
@@ -80,6 +88,11 @@ const FIELD_LABELS: Record<string, string> = {
   minBuyIn: "Buy-in mínimo",
   maxBuyIn: "Buy-in máximo",
   capacity: "Capacidad",
+  // Campos del newState que escribe el cierre de jornada.
+  cutoff: "Corte",
+  expiredCount: "Inscripciones vencidas",
+  byStatus: "Por estado",
+  byTable: "Por mesa",
 };
 
 function fieldLabel(key: string) {
@@ -112,7 +125,7 @@ function formatDate(iso: string) {
   return new Date(iso).toLocaleString("es-AR");
 }
 
-const ENTITY_TYPES = ["WaitingListEntry", "CasinoTable", "Tournament", "User"];
+const ENTITY_TYPES = ["WaitingListEntry", "CasinoTable", "Tournament", "User", "EndOfDayRun"];
 const PAGE_SIZE = 50;
 
 // Arma la lista de cambios en criollo a partir de previousState/newState.
