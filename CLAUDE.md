@@ -43,6 +43,18 @@ Inspirado conceptualmente en otra app del rubro, **sin copiar diseño, código n
   sistemas (Horacio). Guía completa en `README-PRODUCCION.md`.
 - **No hay acceso directo a la base desde afuera** (solo phpMyAdmin). Las migraciones las corre
   Horacio en el servidor con `npx prisma migrate deploy`. En local se usa `prisma migrate dev`.
+  - **Excepción para Claude Code (4/12):** `prisma migrate dev` es interactivo y **se niega a correr**
+    en una sesión no interactiva (`Error: Prisma Migrate has detected that the environment is
+    non-interactive`), así que Claude no puede usarlo. Procedimiento acordado para que lo haga Claude:
+    1. Escribir el `migration.sql` a mano en `prisma/migrations/<timestamp>_<nombre>/` (es lo que
+       igual había que hacer: el SQL de esta base se edita a mano, ver reglas de abajo).
+    2. Aplicarlo con `npx prisma migrate deploy` — no es interactivo, no usa shadow database y
+       **no tiene riesgo de ofrecer un reset** (que borraría los triggers y columnas generadas
+       manuales). Es además el mismo comando que corre Horacio, así que prueba su camino real.
+    3. `npx prisma generate` después, porque `migrate deploy` no regenera el cliente (`migrate dev` sí).
+    4. `npx prisma migrate status` para confirmar que no quedó drift.
+  - Si la migración la aplica Brian a mano, puede seguir usando `prisma migrate dev` normalmente.
+    Si Prisma ofrece **resetear** la base, decir NO siempre.
 - Variables de entorno: ver `.env.example` de backend y frontend (`FRONTEND_ORIGIN`, `VITE_API_URL`,
   `TURNSTILE_SECRET_KEY`, `VITE_TURNSTILE_SITE_KEY`, `SEED_ADMIN_EMAIL`, `SEED_DEMO_TABLES`,
   `RECENT_CASHOUT_WINDOW_MINUTES`, SMTP…). Nunca hardcodear URLs (pasó con `socket.ts`).
