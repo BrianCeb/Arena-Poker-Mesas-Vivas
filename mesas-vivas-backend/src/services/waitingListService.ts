@@ -1,6 +1,12 @@
 import prisma from "../lib/prisma";
 import { AppError } from "../lib/errors";
 import { broadcastTablesChanged } from "../lib/realtime";
+import {
+  activeStatusFilter,
+  isActiveStatus,
+  isWaitingStatus,
+  WaitingEntryStatus,
+} from "../lib/waitingListStatus";
 
 // Configurable por entorno para que el casino pueda ajustar la ventana sin
 // tocar código ni redeployar. RECENT_CASHOUT_WINDOW_MINUTES en el .env;
@@ -65,7 +71,7 @@ export async function joinWaitingList(tableId: string, userId: string) {
   // Incluye PRESENTE: alguien ya marcado presente también cuenta como
   // inscripción activa acá.
   const existingActiveHere = await prisma.waitingListEntry.findFirst({
-    where: { userId, tableId, status: { in: ["ANOTADO", "PRESENTE", "SENTADO"] } },
+    where: { userId, tableId, status: { in: activeStatusFilter() } },
   });
   if (existingActiveHere) {
     throw new AppError(409, "Ya estás anotado en esta mesa.");
@@ -99,7 +105,7 @@ export async function leaveWaitingList(userId: string, tableId: string) {
   // estés SENTADO (ver el chequeo de abajo), sin importar si ya te
   // habían marcado presente o no.
   const entry = await prisma.waitingListEntry.findFirst({
-    where: { userId, tableId, status: { in: ["ANOTADO", "PRESENTE", "SENTADO"] } },
+    where: { userId, tableId, status: { in: activeStatusFilter() } },
   });
   if (!entry) {
     throw new AppError(404, "No tenés ninguna inscripción activa en esa mesa.");
@@ -125,7 +131,7 @@ export async function leaveWaitingList(userId: string, tableId: string) {
 
 export async function getMyEntries(userId: string) {
   const entries = await prisma.waitingListEntry.findMany({
-    where: { userId, status: { in: ["ANOTADO", "PRESENTE", "SENTADO"] } },
+    where: { userId, status: { in: activeStatusFilter() } },
     include: { table: true },
     orderBy: { createdAt: "asc" },
   });
@@ -134,7 +140,7 @@ export async function getMyEntries(userId: string) {
 
 export async function getTableEntries(tableId: string) {
   const entries = await prisma.waitingListEntry.findMany({
-    where: { tableId, status: { in: ["ANOTADO", "PRESENTE", "SENTADO"] } },
+    where: { tableId, status: { in: activeStatusFilter() } },
     include: {
       user: { select: { id: true, firstName: true, lastName: true, documentNumber: true } },
     },
@@ -146,7 +152,7 @@ export async function getTableEntries(tableId: string) {
     // ANOTADO y PRESENTE quedan juntos acá (todavía no están sentados);
     // cada entrada trae su propio `status` para que el panel admin
     // distinga cuál está físicamente en el lugar.
-    waiting: entries.filter((e) => e.status === "ANOTADO" || e.status === "PRESENTE"),
+    waiting: entries.filter((e) => isWaitingStatus(e.status)),
   };
 }
 
@@ -191,7 +197,7 @@ export async function seatFromWaitingList(entryId: string, actorId: string) {
   });
   // Se puede sentar tanto a alguien ANOTADO como a alguien ya marcado
   // PRESENTE — PRESENTE es solo informativo, no es un paso obligatorio.
-  if (!entry || !["ANOTADO", "PRESENTE"].includes(entry.status)) {
+  if (!entry || !isWaitingStatus(entry.status)) {
     throw new AppError(404, "Inscripción no encontrada o ya no está en espera.");
   }
 
@@ -273,7 +279,7 @@ export async function removeEntry(
   cashOutAmount?: number | null
 ) {
   const entry = await prisma.waitingListEntry.findUnique({ where: { id: entryId } });
-  if (!entry || !["ANOTADO", "PRESENTE", "SENTADO"].includes(entry.status)) {
+  if (!entry || !isActiveStatus(entry.status)) {
     throw new AppError(404, "Inscripción no encontrada o ya no está activa.");
   }
 
@@ -331,7 +337,7 @@ export async function seatWalkin(tableId: string, targetUserId: string, actorId:
   }
 
   const existingActiveHere = await prisma.waitingListEntry.findFirst({
-    where: { userId: targetUserId, tableId, status: { in: ["ANOTADO", "PRESENTE", "SENTADO"] } },
+    where: { userId: targetUserId, tableId, status: { in: activeStatusFilter() } },
   });
   if (existingActiveHere) {
     throw new AppError(409, "Ese jugador ya tiene una inscripción activa en esta mesa.");
@@ -529,10 +535,10 @@ export async function seatWalkinGuest(
 export async function addToWaitingList(
   tableId: string,
   targetUserId: string,
-  initialStatus: "ANOTADO" | "PRESENTE",
+  initialStatus: WaitingEntryStatus,
   actorId: string
 ) {
-  if (!["ANOTADO", "PRESENTE"].includes(initialStatus)) {
+  if (!isWaitingStatus(initialStatus)) {
     throw new AppError(400, "Estado inicial inválido.");
   }
 
@@ -550,7 +556,7 @@ export async function addToWaitingList(
   }
 
   const existingActiveHere = await prisma.waitingListEntry.findFirst({
-    where: { userId: targetUserId, tableId, status: { in: ["ANOTADO", "PRESENTE", "SENTADO"] } },
+    where: { userId: targetUserId, tableId, status: { in: activeStatusFilter() } },
   });
   if (existingActiveHere) {
     throw new AppError(409, "Ese jugador ya tiene una inscripción activa en esta mesa.");

@@ -2,6 +2,7 @@ import { TableStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { AppError } from "../lib/errors";
 import { broadcastTablesChanged } from "../lib/realtime";
+import { activeStatusFilter, waitingStatusFilter } from "../lib/waitingListStatus";
 
 export async function listTables() {
   const tables = await prisma.casinoTable.findMany({
@@ -19,7 +20,7 @@ export async function listTables() {
         // Incluye PRESENTE: alguien ya marcado presente sigue "esperando"
         // (todavía no está sentado), así que cuenta para este número.
         prisma.waitingListEntry.count({
-          where: { tableId: t.id, status: { in: ["ANOTADO", "PRESENTE"] } },
+          where: { tableId: t.id, status: { in: waitingStatusFilter() } },
         }),
         // Desglose: cuántos de los que esperan ya están físicamente en el
         // casino (PRESENTE) — se muestra aparte en la card pública para
@@ -168,7 +169,7 @@ export async function deleteTable(tableId: string, actorId: string) {
   // inscripción activa — no tendría sentido dar de baja la mesa con esa
   // persona todavía en la lista.
   const activeCount = await prisma.waitingListEntry.count({
-    where: { tableId, status: { in: ["ANOTADO", "PRESENTE", "SENTADO"] } },
+    where: { tableId, status: { in: activeStatusFilter() } },
   });
   if (activeCount > 0) {
     throw new AppError(
